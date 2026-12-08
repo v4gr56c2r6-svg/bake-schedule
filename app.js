@@ -76,6 +76,16 @@ function totalProductionForDate(key,planMap=plans){
   return sumProducts(plan.products)+(todayBoxes.custard+todayBoxes.anko)+(carryBoxes.custard+carryBoxes.anko);
 }
 function totalProductionForWeek(dates,planMap=plans){return dates.reduce((sum,date)=>sum+totalProductionForDate(dateKey(date),planMap),0);}
+function totalFuturePendingProduction(planMap=plans,fromDate=new Date()){
+  const startKey=dateKey(fromDate);
+  return Object.entries(planMap).reduce((sum,[key,plan])=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(key))return sum;
+    const own=key>=startKey&&!plan.done?ownPlanProductionPieces(plan):0;
+    const continuationDate=parseDate(key);continuationDate.setDate(continuationDate.getDate()+1);
+    const continuation=dateKey(continuationDate)>=startKey&&!plan.continuationDone?continuationProductionPieces(plan):0;
+    return sum+own+continuation;
+  },0);
+}
 function weekDates(){return Array.from({length:7},(_,i)=>{const d=new Date(weekStart);d.setDate(d.getDate()+i);return d;});}
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 
@@ -313,8 +323,10 @@ function plansWithCurrentDraft(){
   const result={...plans};
   const editingKey=$("editingDate").value,planKey=$("planDate").value,draft=currentFormPlan();
   if(editingKey){
+    const previous=plans[editingKey]||{},flavors=bundleFlavors(previous),draftFlavors=bundleFlavors(draft);
+    const continuationUnchanged=BUNDLE_TYPES.every(type=>qty(previous[type.key])===qty(draft[type.key])&&flavors[type.key]===draftFlavors[type.key]);
     delete result[editingKey];
-    if(planKey&&total(draft)>0)result[planKey]=draft;
+    if(planKey&&total(draft)>0)result[planKey]={...draft,done:planKey===editingKey&&Boolean(previous.done),continuationDone:planKey===editingKey&&continuationUnchanged&&Boolean(previous.continuationDone)};
   }else if(planKey&&!result[planKey]&&total(draft)>0){
     result[planKey]=draft;
   }
@@ -344,17 +356,19 @@ function renderMaterialSummary(){
   const dates=weekDates();
   const projected=plansWithCurrentDraft();
   const weeklyPieces=totalPendingProductionForWeek(dates,projected);
+  const futurePieces=totalFuturePendingProduction(projected);
   const editingKey=$("editingDate").value,planKey=$("planDate").value;
-  const includesDraft=Boolean(total(currentFormPlan())>0&&dates.some(date=>dateKey(date)===planKey)&&(editingKey||!plans[planKey]));
+  const includesDraft=Boolean(total(currentFormPlan())>0&&/^\d{4}-\d{2}-\d{2}$/.test(planKey)&&(dates.some(date=>dateKey(date)===planKey)||planKey>=dateKey(new Date()))&&(editingKey||!plans[planKey]));
   const materialFactor=weeklyPieces/MATERIAL_BASE_YIELD;
-  const draftLabel=includesDraft?"（入力中を含む）":"";
-  $("materialBasis").textContent=`今週の未完了予定 ${weeklyPieces.toLocaleString()}個${draftLabel} ／ 400個仕込み ${materialFactor.toLocaleString("ja-JP",{maximumFractionDigits:3})}回分`;
+  const futureFactor=futurePieces/MATERIAL_BASE_YIELD;
+  const draftLabel=includesDraft?"（入力中の変更を反映）":"";
+  $("materialBasis").textContent=`今週の未完了予定 ${weeklyPieces.toLocaleString()}個 ／ 今後（今日以降）の未完了予定合計 ${futurePieces.toLocaleString()}個${draftLabel}`;
   $("materialSummary").innerHTML=MATERIALS.map(material=>{
     const requiredGrams=material.gramsPerBase*materialFactor;
-    const amount=formatMaterialAmount(requiredGrams),stockKg=normalizeStockKg(materialStockKg[material.id]),order=materialOrderSettings[material.id]||{},packKg=normalizeOptionalNumber(order.orderPackKg),unit=escapeHtml(order.orderUnit||"単位");
+    const amount=formatMaterialAmount(requiredGrams),futureAmount=formatMaterialAmount(material.gramsPerBase*futureFactor),stockKg=normalizeStockKg(materialStockKg[material.id]),order=materialOrderSettings[material.id]||{},packKg=normalizeOptionalNumber(order.orderPackKg),unit=escapeHtml(order.orderUnit||"単位");
     const deliveryValue=pendingDeliveryCounts[material.id]??"";
     const packageNote=packKg?`1${unit} ＝ ${formatStockKg(packKg)}`:"発注期限タブで1発注単位（kg）を設定してください";
-    return `<article class="material-card" data-required-grams="${requiredGrams}" data-pack-kg="${packKg||0}"><strong>${material.name}</strong><div class="material-need">${amount.main}</div>${amount.detail?`<small class="material-exact">今週の未完了予定必要量：${amount.detail}</small>`:`<small class="material-exact">今週の未完了予定必要量</small>`}<label class="material-stock-label">納品数（${unit}）<input type="number" min="0" step="1" inputmode="numeric" data-delivery-count="${material.id}" value="${escapeHtml(deliveryValue)}" placeholder="例：2"></label><small class="material-package-note">${packageNote}</small><div class="material-remaining"><span>実質在庫</span><strong id="material-stock-${material.id}">${formatStockKg(stockKg)}</strong></div><div class="material-remaining"><span>納品後・予定差引後</span><strong id="material-remaining-${material.id}">—</strong></div></article>`;
+    return `<article class="material-card" data-required-grams="${requiredGrams}" data-pack-kg="${packKg||0}"><strong>${material.name}</strong><div class="material-need">${amount.main}</div><small class="material-exact">今週の未完了予定分${amount.detail?`：${amount.detail}`:""}</small><div class="material-future-total"><span>今後の未完了予定</span><strong>${futureAmount.main}</strong></div>${futureAmount.detail?`<small class="material-plan-exact">合計 ${futureAmount.detail}</small>`:""}<label class="material-stock-label">納品数（${unit}）<input type="number" min="0" step="1" inputmode="numeric" data-delivery-count="${material.id}" value="${escapeHtml(deliveryValue)}" placeholder="例：2"></label><small class="material-package-note">${packageNote}</small><div class="material-remaining"><span>実質在庫</span><strong id="material-stock-${material.id}">${formatStockKg(stockKg)}</strong></div><div class="material-remaining"><span>納品後・予定差引後</span><strong id="material-remaining-${material.id}">—</strong></div></article>`;
   }).join("");
   document.querySelectorAll("[data-delivery-count]").forEach(input=>input.addEventListener("input",()=>{pendingDeliveryCounts[input.dataset.deliveryCount]=input.value;updateMaterialBalances();}));
   updateMaterialBalances();
